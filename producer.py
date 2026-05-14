@@ -9,7 +9,7 @@ _queue: Queue | None = None
 def get_result_queue() -> Queue:
     global _queue
     if _queue is None:
-        _queue = Queue(RESULT_QUEUE, settings.redis_opts)
+        _queue = Queue(RESULT_QUEUE, {"connection": settings.redis_opts})
     return _queue
 
 
