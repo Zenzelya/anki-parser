@@ -1,4 +1,5 @@
 import httpx
+from bs4 import BeautifulSoup
 from config import settings
 
 
@@ -47,7 +48,7 @@ async def fetch_page(lemma: str, language: str) -> tuple[str, str]:
                 )
 
             response.raise_for_status()
-            return response.text, str(response.url)
+            return dehydrate(response.text), str(response.url)
 
     except ScraperError:
         raise
@@ -61,3 +62,31 @@ async def fetch_page(lemma: str, language: str) -> tuple[str, str]:
             f"HTTP error fetching {url}: {exc}",
             error_type="NETWORK_ERROR",
         ) from exc
+
+
+def dehydrate(html: str) -> str:
+    """
+    Reduce raw Wiktionary HTML to only what the parser needs.
+
+    Keeps: div.mw-parser-output and all its content.
+    Strips: everything outside mw-parser-output (head, nav, sidebar),
+            <link> metadata tags, edit-section pencil icons,
+            reference footnote blocks, and inline citation superscripts.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    content = soup.select_one("div.mw-parser-output")
+    if not content:
+        return html  # page structure unexpected — return as-is
+
+    for tag in content.find_all("link"):
+        tag.decompose()
+
+    for cls in ("mw-editsection", "mw-references-wrap", "catlinks",
+                "printfooter", "noprint", "sistersitebox"):
+        for el in content.find_all(class_=cls):
+            el.decompose()
+
+    for sup in content.find_all("sup", class_="reference"):
+        sup.decompose()
+
+    return str(content)
