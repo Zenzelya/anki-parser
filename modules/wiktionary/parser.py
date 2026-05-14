@@ -1,16 +1,22 @@
 """
-Wiktionary HTML parser for de.wiktionary.org.
+Parser for de.wiktionary.org pages.
 
-Strategy:
-1. Parse the full page DOM with lxml via BeautifulSoup.
-2. Find the target language section (H2) by homonym_index.
-3. Within that section extract: part_of_speech, IPA, flexion table,
-   translations for requested languages.
-4. Return WordStatic + WordDynamic dicts (not yet validated).
+Page structure (modern MediaWiki skin):
+  div.mw-parser-output
+    section                           ← "Siehe auch" intro, skip
+    section                           ← language section, e.g. "fahren (Deutsch)"
+      div.mw-heading.mw-heading2      ← language title
+      section                         ← POS subsection, e.g. "Verb, unregelmäßig"
+        div.mw-heading.mw-heading3    ← POS title
+        table.wikitable               ← inflection table
+        p / dl                        ← Bedeutungen, Aussprache, Beispiele …
+        div.mw-heading.mw-heading4    ← "Übersetzungen"
+        div.printNav                  ← per-meaning translation block
 """
 from __future__ import annotations
 
 import re
+from urllib.parse import unquote
 from bs4 import BeautifulSoup, Tag
 
 from modules.wiktionary.schemas import (
@@ -26,21 +32,6 @@ from modules.wiktionary.schemas import (
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
-# German Wiktionary labels for parts of speech
-_POS_LABELS: dict[str, str] = {
-    "Verb": "Verb",
-    "Substantiv": "Substantiv",
-    "Adjektiv": "Adjektiv",
-    "Adverb": "Adverb",
-    "Pronomen": "Pronomen",
-    "Artikel": "Artikel",
-    "Präposition": "Präposition",
-    "Konjunktion": "Konjunktion",
-    "Interjektion": "Interjektion",
-    "Numerale": "Numerale",
-}
-
-# Map ISO code → Wiktionary language name (German labels on de.wiktionary.org)
 _LANG_NAMES: dict[str, str] = {
     "de": "Deutsch",
     "en": "Englisch",
@@ -50,45 +41,51 @@ _LANG_NAMES: dict[str, str] = {
     "it": "Italienisch",
     "pl": "Polnisch",
     "tr": "Türkisch",
+    "nl": "Niederländisch",
+    "sv": "Schwedisch",
+    "pt": "Portugiesisch",
+    "cs": "Tschechisch",
 }
 
-# Wiktionary ISO code for translation sections
-_WIKTIONARY_LANG_CODE: dict[str, str] = {
-    "de": "de",
-    "en": "en",
-    "ru": "ru",
-    "fr": "fr",
-    "es": "es",
-    "it": "it",
-}
+# Order matters: check longer/more-specific labels first
+_POS_MAP: list[tuple[str, str]] = [
+    ("Substantiv", "Substantiv"),
+    ("Adjektiv", "Adjektiv"),
+    ("Präposition", "Präposition"),
+    ("Pronomen", "Pronomen"),
+    ("Konjunktion", "Konjunktion"),
+    ("Interjektion", "Interjektion"),
+    ("Numerale", "Numerale"),
+    ("Adverb", "Adverb"),
+    ("Artikel", "Artikel"),
+    ("Verb", "Verb"),          # last: "Verb" is a substring of nothing above
+]
 
-_GENDER_MAP: dict[str, str] = {
-    "m": "maskulin",
-    "f": "feminin",
-    "n": "neutrum",
-    "Maskulinum": "maskulin",
-    "Femininum": "feminin",
-    "Neutrum": "neutrum",
-}
+# Tense labels used in the inflection table (longer first to avoid substring matches)
+_TENSES: list[str] = [
+    "Konjunktiv II",
+    "Konjunktiv I",
+    "Partizip II",
+    "Partizip I",
+    "Präteritum",
+    "Präsens",
+    "Imperativ",
+    "Infinitiv",
+]
 
 _NOUN_CASES = ["Nominativ", "Genitiv", "Dativ", "Akkusativ"]
 
-_VERB_TENSES = {
-    "Präsens": "Präsens",
-    "Präteritum": "Präteritum",
-    "Konjunktiv I": "Konjunktiv I",
-    "Konjunktiv II": "Konjunktiv II",
-    "Imperativ": "Imperativ",
-    "Partizip I": "Partizip I",
-    "Partizip II": "Partizip II",
-    "Infinitiv": "Infinitiv",
+_GENDER_MAP: dict[str, str] = {
+    "Femininum": "feminin",
+    "Maskulinum": "maskulin",
+    "Neutrum": "neutrum",
+    "f": "feminin",
+    "m": "maskulin",
+    "n": "neutrum",
 }
-
-_PRONOUNS_ORDER = ["ich", "du", "er/sie/es", "wir", "ihr", "sie/Sie"]
 
 
 class ParseError(Exception):
-    """Raised when the HTML cannot be parsed (malformed page, missing section)."""
     def __init__(self, message: str):
         super().__init__(message)
         self.error_type = "PARSE_ERROR"
@@ -104,105 +101,86 @@ def parse(
     homonym_index: int,
     url: str,
 ) -> tuple[WordStatic, WordDynamic]:
-    """
-    Parse Wiktionary HTML and return (WordStatic, WordDynamic).
-    Raises ParseError if the target section is not found.
-    """
     soup = BeautifulSoup(html, "lxml")
     content = soup.select_one("div.mw-parser-output")
     if not content:
-        raise ParseError("mw-parser-output not found in page")
+        raise ParseError("mw-parser-output not found")
 
-    section = _find_language_section(content, language, homonym_index)
-    pos = _extract_part_of_speech(section)
-    ipa = _extract_ipa(section)
-    translations = _extract_translations(section, translation_langs)
-    examples = _extract_examples(section)
+    lang_section = _find_language_section(content, language, homonym_index)
+    pos_section = _find_pos_section(lang_section)
+
+    pos = _extract_part_of_speech(pos_section)
+    ipa = _extract_ipa(pos_section)
+    translations = _extract_translations(pos_section, translation_langs)
+    examples = _extract_examples(pos_section)
 
     static = WordStatic(lemma=lemma, language=language, part_of_speech=pos)
+    dynamic = WordDynamic(ipa=ipa, examples=examples, translations=translations, url=url)
 
-    dynamic = WordDynamic(
-        ipa=ipa,
-        examples=examples,
-        translations=translations,
-        url=url,
-    )
-
-    _enrich_dynamic(dynamic, section, pos, lemma)
+    _enrich_dynamic(dynamic, pos_section, pos, lemma)
 
     return static, dynamic
 
 
-# ── Section finder ─────────────────────────────────────────────────────────────
+# ── Section navigation ─────────────────────────────────────────────────────────
 
 def _find_language_section(content: Tag, language: str, homonym_index: int) -> Tag:
-    """
-    Find the Nth language section for the target language.
-    Returns a list of sibling tags that constitute the section.
-    Raises ParseError if not found.
-    """
-    target_lang_name = _LANG_NAMES.get(language, language.capitalize())
-    h2_tags = content.find_all("h2")
+    target = _LANG_NAMES.get(language, language.capitalize())
 
+    # Modern pages: each language wrapped in a <section>
     matches: list[Tag] = []
-    for h2 in h2_tags:
-        text = h2.get_text(strip=True)
-        if target_lang_name in text:
-            matches.append(h2)
+    for section in content.find_all("section", recursive=False):
+        h2 = section.find("div", class_="mw-heading2")
+        if h2 and target in h2.get_text():
+            matches.append(section)
+
+    # Fallback: old flat H2 layout
+    if not matches:
+        for h2 in content.find_all("h2"):
+            if target in h2.get_text():
+                wrapper = BeautifulSoup("", "lxml").new_tag("div")
+                for sibling in h2.next_siblings:
+                    if isinstance(sibling, Tag) and sibling.name == "h2":
+                        break
+                    wrapper.append(sibling.__copy__())
+                matches.append(wrapper)
 
     if not matches:
-        raise ParseError(
-            f"Language section '{target_lang_name}' not found. "
-            f"Available: {[h.get_text(strip=True) for h in h2_tags]}"
-        )
-
+        raise ParseError(f"Language section '{target}' not found on this page")
     if homonym_index >= len(matches):
         raise ParseError(
-            f"homonym_index={homonym_index} out of range, "
-            f"found {len(matches)} section(s) for '{target_lang_name}'"
+            f"homonym_index={homonym_index} out of range "
+            f"({len(matches)} section(s) for '{target}')"
         )
+    return matches[homonym_index]
 
-    start_h2 = matches[homonym_index]
 
-    # Collect siblings until the next H2
-    section_tags = [start_h2]
-    for sibling in start_h2.next_siblings:
-        if isinstance(sibling, Tag) and sibling.name == "h2":
-            break
-        section_tags.append(sibling)
-
-    # Create a wrapper tag for easy sub-searching
-    wrapper = BeautifulSoup("", "lxml").new_tag("div")
-    for tag in section_tags:
-        wrapper.append(tag.__copy__())
-
-    return wrapper
+def _find_pos_section(lang_section: Tag) -> Tag:
+    subs = lang_section.find_all("section", recursive=False)
+    return subs[0] if subs else lang_section
 
 
 # ── Field extractors ──────────────────────────────────────────────────────────
 
 def _extract_part_of_speech(section: Tag) -> str:
-    """Extract part of speech from H3/H4 headers in the section."""
-    for header in section.find_all(["h3", "h4"]):
-        text = header.get_text(strip=True)
-        for label in _POS_LABELS:
+    h3 = section.find("div", class_="mw-heading3")
+    if h3:
+        text = re.sub(r"\[.*?\]", "", h3.get_text()).strip()
+        for label, value in _POS_MAP:
             if label in text:
-                return _POS_LABELS[label]
+                return value
     return "no data"
 
 
 def _extract_ipa(section: Tag) -> str | None:
-    """Extract first IPA transcription."""
-    ipa_span = section.find("span", class_="IPA")
-    if ipa_span:
-        return ipa_span.get_text(strip=True)
-
-    # Alternative: look for text containing IPA-like pattern
-    for span in section.find_all("span"):
-        text = span.get_text(strip=True)
-        if text.startswith("/") and text.endswith("/"):
-            return text
-
+    # Modern pages use class="ipa" (lowercase)
+    span = section.find("span", class_="ipa")
+    if span:
+        return span.get_text(strip=True)
+    # Older pages use class="IPA"
+    span = section.find("span", class_="IPA")
+    if span:
+        return span.get_text(strip=True)
     return None
 
 
@@ -210,103 +188,69 @@ def _extract_translations(
     section: Tag,
     translation_langs: list[str],
 ) -> dict[str, list[Translation]]:
-    """
-    Extract translations for the requested languages.
-    de.wiktionary.org stores translations in <dl>/<dd> lists grouped by
-    language, with links to the target Wiktionary.
-    """
+    target = set(translation_langs)
     result: dict[str, list[Translation]] = {}
 
-    for lang_code in translation_langs:
-        translations = _extract_translations_for_lang(section, lang_code)
-        if translations:
-            result[lang_code] = translations
+    # Locate the "Übersetzungen" heading (mw-heading4)
+    trans_heading: Tag | None = None
+    for hdiv in section.find_all("div", class_="mw-heading"):
+        if "Übersetzungen" in hdiv.get_text():
+            trans_heading = hdiv
+            break
+    if not trans_heading:
+        return result
+
+    # Each meaning's translations sits in a div.printNav after the heading
+    for print_div in trans_heading.find_next_siblings("div", class_="printNav"):
+        for table in print_div.find_all("table"):
+            for a in table.find_all("a"):
+                href = a.get("href", "")
+                # Arrow links point to the target-language Wiktionary search
+                # e.g. https://en.wiktionary.org/wiki/Special:Search/drive
+                if "wiktionary.org/wiki/Special:Search/" not in href:
+                    continue
+                try:
+                    lang_code = href.split("//")[1].split(".")[0]
+                except IndexError:
+                    continue
+                if lang_code not in target:
+                    continue
+                word = unquote(href.split("/Special:Search/")[-1]).strip()
+                if not word:
+                    continue
+                bucket = result.setdefault(lang_code, [])
+                if not any(t.text == word for t in bucket):
+                    bucket.append(Translation(text=word, link=href))
 
     return result
 
 
-def _extract_translations_for_lang(section: Tag, lang_code: str) -> list[Translation]:
-    """Find translations for a specific language code."""
-    translations: list[Translation] = []
-    lang_name = _LANG_NAMES.get(lang_code, "")
-
-    # Look for translation tables or DL sections
-    # de.wiktionary.org uses: <dt>Übersetzungen</dt> followed by <dd> with language links
-    for dl in section.find_all("dl"):
-        dt = dl.find("dt")
-        if not dt:
-            continue
-
-        dt_text = dt.get_text(strip=True)
-        if "Übersetzung" not in dt_text and "Überset" not in dt_text:
-            continue
-
-        # Find the DD for this language
-        for dd in dl.find_all("dd"):
-            dd_text = dd.get_text()
-            # Check if this DD mentions the target language
-            if lang_name and lang_name not in dd_text:
-                continue
-
-            # Extract linked words
-            for link in dd.find_all("a"):
-                href = link.get("href", "")
-                text = link.get_text(strip=True)
-                if not text or text in ("·", ",", ";"):
-                    continue
-
-                # Build link to the target language Wiktionary
-                target_url = None
-                if href.startswith("https://") and "wiktionary.org" in href:
-                    target_url = href
-                elif href.startswith("/wiki/"):
-                    word = href[6:]
-                    target_url = f"https://{lang_code}.wiktionary.org/wiki/{word}"
-
-                if text and len(text) > 1:
-                    translations.append(Translation(text=text, link=target_url))
-
-    return translations
-
-
 def _extract_examples(section: Tag) -> list[Example]:
-    """Extract usage examples from Beispiele section."""
     examples: list[Example] = []
-
-    for dl in section.find_all("dl"):
-        dt = dl.find("dt")
-        if not dt or "Beispiel" not in dt.get_text():
-            continue
-
-        for dd in dl.find_all("dd"):
-            text = dd.get_text(strip=True)
-            # Skip empty or very short examples
-            if len(text) < 5:
-                continue
-            # Skip lines that look like citations (contain [N])
-            if re.match(r"^\[\d+\]", text):
-                # Strip citation numbers like [1] [2] from start
-                text = re.sub(r"^\[\d+\]\s*", "", text)
-
-            if text:
-                examples.append(Example(de=text))
-            if len(examples) >= 3:
-                break
-
-        if examples:
+    for p in section.find_all("p"):
+        if "Beispiele" in p.get_text(strip=True):
+            dl = p.find_next_sibling("dl")
+            if dl:
+                for dd in dl.find_all("dd"):
+                    text = re.sub(r"^\[\d+\]\s*", "", dd.get_text(separator=" ", strip=True))
+                    text = re.sub(r"\s+", " ", text).strip()
+                    if len(text) >= 5:
+                        examples.append(Example(de=text))
+                    if len(examples) >= 3:
+                        break
             break
-
     return examples
 
 
-# ── Part-of-speech specific enrichment ────────────────────────────────────────
+# ── POS enrichment ────────────────────────────────────────────────────────────
 
-def _enrich_dynamic(dynamic: WordDynamic, section: Tag, pos: str, lemma: str) -> None:
-    """Add part-of-speech specific fields to dynamic."""
+def _enrich_dynamic(
+    dynamic: WordDynamic, section: Tag, pos: str, lemma: str
+) -> None:
     if pos == "Verb":
         _enrich_verb(dynamic, section, lemma)
     elif pos == "Substantiv":
-        _enrich_noun(dynamic, section, lemma)
+        _enrich_noun(dynamic, section)
     elif pos in ("Adjektiv", "Adverb"):
         _enrich_adjective(dynamic, section)
     elif pos == "Präposition":
@@ -314,201 +258,174 @@ def _enrich_dynamic(dynamic: WordDynamic, section: Tag, pos: str, lemma: str) ->
 
 
 def _enrich_verb(dynamic: WordDynamic, section: Tag, lemma: str) -> None:
-    """Extract verb-specific fields: auxiliary, separability, flexion table."""
-    table = _find_flexion_table(section)
+    table = section.find("table", class_="wikitable")
     if not table:
         return
 
-    rows = table.find_all("tr")
-    flexion_entries: list[FlexionVerbEntry] = []
-
+    flexion: list[FlexionVerbEntry] = []
     current_tense = "Präsens"
-    is_separable = " " in lemma or any(
-        lemma.startswith(p)
-        for p in ("ab", "an", "auf", "aus", "ein", "mit", "nach", "vor", "zu")
-    )
-    dynamic.is_separable = is_separable
-    dynamic.prefix = lemma.split("fahren")[0] if is_separable and "fahren" in lemma else None
+    expect_partizip_row = False
 
-    auxiliary = _extract_auxiliary(section)
-    if auxiliary:
-        dynamic.auxiliary_verb = auxiliary
-
-    for row in rows:
+    for row in table.find_all("tr"):
         cells = row.find_all(["td", "th"])
-        if not cells:
+        texts = [c.get_text(separator=" ", strip=True) for c in cells if c.get_text(strip=True)]
+        if not texts:
             continue
 
-        header_cell = row.find("th")
-        if header_cell:
-            th_text = header_cell.get_text(strip=True)
-            for tense_label in _VERB_TENSES:
-                if tense_label in th_text:
-                    current_tense = tense_label
-                    break
+        joined = " ".join(texts)
 
-        # Look for pronoun + form pattern
-        if len(cells) >= 2:
-            first = cells[0].get_text(strip=True)
-            second = cells[1].get_text(strip=True) if len(cells) > 1 else ""
+        # "Perfekt / Partizip II / Hilfsverb" header row → next row has the values
+        if "Perfekt" in joined and ("PartizipII" in joined.replace(" ", "") or "Hilfsverb" in joined):
+            expect_partizip_row = True
+            continue
 
-            pronoun = None
-            form = None
+        # Row after Perfekt header: [partizip_form, hilfsverb]
+        if expect_partizip_row:
+            expect_partizip_row = False
+            if len(texts) >= 2:
+                partizip, hilfsverb = texts[0], texts[1]
+                if partizip:
+                    flexion.append(FlexionVerbEntry(
+                        pronoun=None,
+                        full_form=partizip,
+                        tense="Partizip II",
+                        html=f"<span>{partizip}</span>",
+                    ))
+                if hilfsverb:
+                    dynamic.auxiliary_verb = hilfsverb
+            continue
 
-            if first.lower() in ("ich", "du", "er", "sie", "es", "er/sie/es",
-                                  "wir", "ihr", "sie/sie"):
-                pronoun = first
-                form = second
-            elif current_tense == "Partizip II" and first:
-                form = first
+        # Skip pure header rows (all th, like "Person / Wortform")
+        if all(c.name == "th" for c in cells):
+            continue
 
-            if form and form != "–" and form != "-":
-                entry = FlexionVerbEntry(
-                    pronoun=pronoun,
-                    full_form=form,
-                    tense=current_tense,
-                    html=f"<span>{form}</span>",
-                )
-                flexion_entries.append(entry)
+        # Skip "Alle weiteren Formen" footer row
+        if "weiteren Formen" in joined:
+            continue
 
-    if flexion_entries:
-        dynamic.flexion = flexion_entries
+        # Detect tense label in first cell
+        tense_hit = _detect_tense(texts[0])
+        if tense_hit:
+            current_tense = tense_hit
+            remaining = texts[1:]
+            if len(remaining) == 2:
+                _append_verb_entry(flexion, remaining[0], remaining[1], current_tense)
+        elif len(texts) == 2:
+            _append_verb_entry(flexion, texts[0], texts[1], current_tense)
+
+    if flexion:
+        dynamic.flexion = flexion
+
+    dynamic.is_separable = " " in lemma.strip()
+    if dynamic.is_separable:
+        dynamic.prefix = lemma.strip().split()[0]
 
 
-def _enrich_noun(dynamic: WordDynamic, section: Tag, lemma: str) -> None:
-    """Extract noun-specific fields: gender, flexion table."""
-    # Try to find gender from the H3/H4 header
-    for header in section.find_all(["h3", "h4"]):
-        text = header.get_text(strip=True)
-        for marker, gender in [("m ", "maskulin"), (" m,", "maskulin"),
-                                 ("f ", "feminin"), (" f,", "feminin"),
-                                 ("n ", "neutrum"), (" n,", "neutrum"),
-                                 ("Femininum", "feminin"), ("Maskulinum", "maskulin"),
-                                 ("Neutrum", "neutrum")]:
-            if marker in text:
-                dynamic.gender = gender
-                break
+def _detect_tense(cell_text: str) -> str | None:
+    normalized = cell_text.replace(" ", "")
+    for t in _TENSES:
+        if t in cell_text or t.replace(" ", "") in normalized:
+            return t
+    return None
 
-    table = _find_flexion_table(section)
+
+def _append_verb_entry(
+    flexion: list[FlexionVerbEntry],
+    pronoun: str,
+    form: str,
+    tense: str,
+) -> None:
+    if not form or form in ("–", "-", "—"):
+        return
+    # Imperativ cells may contain two forms: "fahr!fahre!" → take first
+    if tense == "Imperativ" and "!" in form:
+        forms = re.findall(r"[^!]+!", form)
+        form = forms[0] if forms else form
+    flexion.append(FlexionVerbEntry(
+        pronoun=pronoun,
+        full_form=form,
+        tense=tense,
+        html=f"<span>{form}</span>",
+    ))
+
+
+def _enrich_noun(dynamic: WordDynamic, section: Tag) -> None:
+    h3 = section.find("div", class_="mw-heading3")
+    if h3:
+        heading = h3.get_text(strip=True)
+        # Matches both "Substantiv, Neutrum" and "Substantiv,n"
+        m = re.search(r"Substantiv\s*,\s*(\w+)", heading)
+        if m:
+            dynamic.gender = _GENDER_MAP.get(m.group(1))
+
+    table = section.find("table", class_="wikitable")
     if not table:
         return
 
-    rows = table.find_all("tr")
-    noun_flexion: dict = {}
-
-    for row in rows:
+    noun_flexion: dict[str, FlexionCase] = {}
+    for row in table.find_all("tr"):
         cells = row.find_all(["td", "th"])
-        if len(cells) < 3:
+        texts = [c.get_text(separator=" ", strip=True) for c in cells]
+        if len(texts) < 2:
             continue
 
-        case_text = cells[0].get_text(strip=True)
-        case_key = None
+        case_key: str | None = None
         for case in _NOUN_CASES:
-            if case in case_text:
+            if texts[0].startswith(case):
                 case_key = case
                 break
-
         if not case_key:
             continue
 
-        singular_text = cells[1].get_text(strip=True)
-        plural_text = cells[2].get_text(strip=True) if len(cells) > 2 else ""
+        sg = _parse_noun_form(texts[1] if len(texts) > 1 else "")
+        pl = _parse_noun_form(texts[2] if len(texts) > 2 else "")
+        noun_flexion[case_key] = FlexionCase(singular=sg, plural=pl)
 
-        # Extract article and form from "die Tasche" → article="die", form="Tasche"
-        def split_article_form(text: str) -> tuple[str | None, str]:
-            parts = text.split()
-            articles = {"der", "die", "das", "dem", "den", "des"}
-            if len(parts) >= 2 and parts[0].lower() in articles:
-                return parts[0], " ".join(parts[1:])
-            return None, text
+    if not noun_flexion:
+        return
 
-        sg_article, sg_form = split_article_form(singular_text)
-        pl_article, pl_form = split_article_form(plural_text)
-
-        noun_flexion[case_key] = FlexionCase(
-            singular=FlexionCaseForm(
-                article=sg_article, form=sg_form,
-                html=f"<span>{singular_text}</span>",
-            ) if sg_form and sg_form != "–" else None,
-            plural=FlexionCaseForm(
-                article=pl_article, form=pl_form,
-                html=f"<span>{plural_text}</span>",
-            ) if pl_form and pl_form != "–" else None,
-        )
-
-    if noun_flexion:
-        nom = noun_flexion.get("Nominativ")
-        gen = noun_flexion.get("Genitiv")
-
+    try:
         dynamic.noun_flexion = FlexionNoun(**noun_flexion)
-        dynamic.plural = nom.plural.form if nom and nom.plural else None
+    except Exception:
+        pass
+
+    nom = noun_flexion.get("Nominativ")
+    gen = noun_flexion.get("Genitiv")
+    if nom and nom.plural and nom.plural.form:
+        dynamic.plural = nom.plural.form
+    if gen and gen.singular:
+        sg = gen.singular
         dynamic.genitiv_singular = (
-            f"{gen.singular.article} {gen.singular.form}"
-            if gen and gen.singular and gen.singular.article
-            else None
+            f"{sg.article} {sg.form}" if sg.article else sg.form
         )
+
+
+def _parse_noun_form(text: str) -> FlexionCaseForm | None:
+    if not text or text in ("–", "-", "—"):
+        return None
+    parts = text.split()
+    articles = {"der", "die", "das", "dem", "den", "des"}
+    if len(parts) >= 2 and parts[0].lower() in articles:
+        return FlexionCaseForm(
+            article=parts[0],
+            form=" ".join(parts[1:]),
+            html=f"<span>{text}</span>",
+        )
+    return FlexionCaseForm(article=None, form=text, html=f"<span>{text}</span>")
 
 
 def _enrich_adjective(dynamic: WordDynamic, section: Tag) -> None:
-    """Extract comparative/superlative forms."""
-    table = _find_flexion_table(section)
+    table = section.find("table", class_="wikitable")
     if not table:
         dynamic.is_comparable = False
         return
-
-    # Check if the table has comparative form
-    table_text = table.get_text()
-    has_komparativ = "Komparativ" in table_text or "komparativ" in table_text.lower()
-    dynamic.is_comparable = has_komparativ
-
-    if has_komparativ:
-        # Try to extract positiv/komparativ/superlativ
-        rows = table.find_all("tr")
-        for row in rows:
-            cells = row.find_all(["td", "th"])
-            if len(cells) >= 2:
-                header = cells[0].get_text(strip=True)
-                value = cells[1].get_text(strip=True)
-                # Could build comparative_forms here if needed
+    text = table.get_text()
+    dynamic.is_comparable = "Komparativ" in text
 
 
 def _enrich_preposition(dynamic: WordDynamic, section: Tag) -> None:
-    """Extract governed case for prepositions."""
-    section_text = section.get_text()
-    cases_found = []
-
-    for case in ("Dativ", "Akkusativ", "Genitiv"):
-        if case in section_text:
-            cases_found.append(case)
-
-    if cases_found:
-        dynamic.governed_case = cases_found
-        dynamic.is_wechselpraposition = len(cases_found) >= 2
-
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def _find_flexion_table(section: Tag) -> Tag | None:
-    """Find the primary inflection table in a section."""
-    # Try wikitable class first
-    for table in section.find_all("table"):
-        classes = table.get("class", [])
-        if any(c in ("wikitable", "inflection-table", "hintergrundfarbe1") for c in classes):
-            return table
-    # Fallback: first table in section
-    return section.find("table")
-
-
-def _extract_auxiliary(section: Tag) -> str | None:
-    """Extract auxiliary verb (haben/sein) from section text."""
     text = section.get_text()
-    haben = "haben" in text.lower()
-    sein = "sein" in text.lower()
-
-    if haben and sein:
-        return "haben, sein"
-    if haben:
-        return "haben"
-    if sein:
-        return "sein"
-    return None
+    cases = [c for c in ("Dativ", "Akkusativ", "Genitiv") if c in text]
+    if cases:
+        dynamic.governed_case = cases
+        dynamic.is_wechselpraposition = len(cases) >= 2
