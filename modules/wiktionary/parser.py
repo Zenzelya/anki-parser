@@ -28,6 +28,8 @@ from modules.wiktionary.schemas import (
     FlexionCaseForm,
     Translation,
     Example,
+    ComparativeForms,
+    ComparativeForm,
 )
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -419,8 +421,34 @@ def _enrich_adjective(dynamic: WordDynamic, section: Tag) -> None:
     if not table:
         dynamic.is_comparable = False
         return
-    text = table.get_text()
-    dynamic.is_comparable = "Komparativ" in text
+
+    rows = table.find_all("tr")
+    # Header row: ["Positiv", "Komparativ", "Superlativ"]
+    # Data row:   [positiv_form, komparativ_form, superlativ_form]
+    header: list[str] = []
+    data: list[str] = []
+    for row in rows:
+        cells = row.find_all(["td", "th"])
+        texts = [c.get_text(separator=" ", strip=True) for c in cells]
+        if not any(texts):
+            continue
+        if "Komparativ" in " ".join(texts):
+            header = texts
+        elif header and not data and len(texts) >= 2:
+            data = texts
+
+    dynamic.is_comparable = "Komparativ" in " ".join(header)
+
+    if dynamic.is_comparable and data:
+        def _cf(form: str) -> ComparativeForm | None:
+            return ComparativeForm(form=form, html=f"<span>{form}</span>") if form and form not in ("–", "-", "—") else None
+
+        col = {h: i for i, h in enumerate(header)}
+        dynamic.comparative_forms = ComparativeForms(
+            positiv=_cf(data[col["Positiv"]]) if "Positiv" in col and len(data) > col["Positiv"] else None,
+            komparativ=_cf(data[col["Komparativ"]]) if "Komparativ" in col and len(data) > col["Komparativ"] else None,
+            superlativ=_cf(data[col["Superlativ"]]) if "Superlativ" in col and len(data) > col["Superlativ"] else None,
+        )
 
 
 def _enrich_preposition(dynamic: WordDynamic, section: Tag) -> None:
