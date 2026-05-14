@@ -10,7 +10,7 @@ import re
 from urllib.parse import unquote, urlsplit, urlunsplit
 from bs4 import BeautifulSoup, Tag
 
-from modules.wiktionary.schemas import Translation, Example
+from modules.wiktionary.schemas.base import Translation, Example
 
 
 class ParseError(Exception):

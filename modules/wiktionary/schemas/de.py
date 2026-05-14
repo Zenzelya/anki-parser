@@ -1,17 +1,11 @@
+"""German-specific Pydantic schemas."""
 from __future__ import annotations
 from pydantic import BaseModel, Field
 
-
-class ParseJobPayload(BaseModel):
-    word_id: str
-    lemma: str
-    language: str
-    translation_langs: list[str] = Field(default_factory=lambda: ["ru", "en", "de"])
-    homonym_index: int = 0
-    raw_html: str | None = None
+from modules.wiktionary.schemas.base import WordDynamicBase
 
 
-# ── Flexion ────────────────────────────────────────────────────────────────────
+# ── Noun flexion ───────────────────────────────────────────────────────────────
 
 class FlexionCaseForm(BaseModel):
     article: str | None = None
@@ -31,6 +25,8 @@ class FlexionNoun(BaseModel):
     Akkusativ: FlexionCase | None = None
 
 
+# ── Verb flexion ───────────────────────────────────────────────────────────────
+
 class FlexionVerbEntry(BaseModel):
     pronoun: str | None = None
     full_form: str
@@ -45,6 +41,8 @@ class FlexionVerbEntry(BaseModel):
     html: str
 
 
+# ── Adjective / Adverb ────────────────────────────────────────────────────────
+
 class ComparativeForm(BaseModel):
     form: str
     html: str
@@ -55,6 +53,8 @@ class ComparativeForms(BaseModel):
     komparativ: ComparativeForm | None = None
     superlativ: ComparativeForm | None = None
 
+
+# ── Verb moods ────────────────────────────────────────────────────────────────
 
 class ImperativeEntry(BaseModel):
     form: str
@@ -84,36 +84,9 @@ class KonjunktivIIForms(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-# ── Translation ────────────────────────────────────────────────────────────────
+# ── DeWordDynamic ─────────────────────────────────────────────────────────────
 
-class Translation(BaseModel):
-    text: str
-    link: str | None = None
-
-
-# ── Example ───────────────────────────────────────────────────────────────────
-
-class Example(BaseModel):
-    de: str
-    ru: str | None = None
-    en: str | None = None
-
-
-# ── Static / Dynamic ──────────────────────────────────────────────────────────
-
-class WordStatic(BaseModel):
-    lemma: str
-    language: str
-    part_of_speech: str
-
-
-class WordDynamic(BaseModel):
-    ipa: str | None = None
-    audio_url: str | None = None
-    examples: list[Example] = Field(default_factory=list)
-    translations: dict[str, list[Translation]] = Field(default_factory=dict)
-    url: str | None = None
-
+class DeWordDynamic(WordDynamicBase):
     # verb
     verb_type: str | None = None
     regularity: str | None = None
@@ -139,20 +112,10 @@ class WordDynamic(BaseModel):
 
     # preposition
     governed_case: list[str] | None = None
-    is_wechselpraposition: bool | None = None
+    is_wechselpräposition: bool | None = None
 
     # pronoun
     pronoun_type: str | None = None
     person: str | None = None
     number: str | None = None
     pronoun_flexion: dict[str, FlexionCaseForm] | None = None
-
-
-# ── Job result ─────────────────────────────────────────────────────────────────
-
-class ParseResult(BaseModel):
-    word_id: str
-    raw_html: str
-    static: WordStatic
-    dynamic: WordDynamic
-    validation_errors: list[str] = Field(default_factory=list)

@@ -26,9 +26,9 @@ from modules.wiktionary.languages.base import (
     extract_translations,
     extract_examples,
 )
-from modules.wiktionary.schemas import (
-    WordStatic,
-    WordDynamic,
+from modules.wiktionary.schemas.base import WordStatic
+from modules.wiktionary.schemas.de import (
+    DeWordDynamic,
     FlexionVerbEntry,
     FlexionNoun,
     FlexionCase,
@@ -106,7 +106,7 @@ def parse(
     translation_langs: list[str],
     homonym_index: int,
     url: str,
-) -> tuple[WordStatic, WordDynamic]:
+) -> tuple[WordStatic, DeWordDynamic]:
     soup = BeautifulSoup(html, "lxml")
     content = soup.select_one("div.mw-parser-output")
     if not content:
@@ -122,7 +122,7 @@ def parse(
     examples = extract_examples(pos_section, keyword="Beispiele", lang_field="de")
 
     static = WordStatic(lemma=lemma, language=language, part_of_speech=pos)
-    dynamic = WordDynamic(ipa=ipa, audio_url=audio_url, examples=examples, translations=translations, url=url)
+    dynamic = DeWordDynamic(ipa=ipa, audio_url=audio_url, examples=examples, translations=translations, url=url)
 
     _enrich_dynamic(dynamic, pos_section, pos, lemma)
 
@@ -145,7 +145,7 @@ def _extract_part_of_speech(section: Tag) -> str:
 # ── POS enrichment dispatcher ─────────────────────────────────────────────────
 
 def _enrich_dynamic(
-    dynamic: WordDynamic, section: Tag, pos: str, lemma: str
+    dynamic: DeWordDynamic, section: Tag, pos: str, lemma: str
 ) -> None:
     if pos == "Verb":
         _enrich_verb(dynamic, section, lemma)
@@ -161,7 +161,7 @@ def _enrich_dynamic(
 
 # ── Verb ──────────────────────────────────────────────────────────────────────
 
-def _enrich_verb(dynamic: WordDynamic, section: Tag, lemma: str) -> None:
+def _enrich_verb(dynamic: DeWordDynamic, section: Tag, lemma: str) -> None:
     h3 = section.find("div", class_="mw-heading3")
     if h3:
         heading = h3.get_text(separator=" ", strip=True)
@@ -335,7 +335,7 @@ def _build_konjunktiv_ii(ich_form: str, sep_prefix: str | None) -> KonjunktivIIF
 
 # ── Noun ──────────────────────────────────────────────────────────────────────
 
-def _enrich_noun(dynamic: WordDynamic, section: Tag) -> None:
+def _enrich_noun(dynamic: DeWordDynamic, section: Tag) -> None:
     h3 = section.find("div", class_="mw-heading3")
     if h3:
         heading = h3.get_text(strip=True)
@@ -391,7 +391,7 @@ def _parse_noun_form(text: str) -> FlexionCaseForm | None:
 
 # ── Adjective / Adverb ────────────────────────────────────────────────────────
 
-def _enrich_adjective(dynamic: WordDynamic, section: Tag) -> None:
+def _enrich_adjective(dynamic: DeWordDynamic, section: Tag) -> None:
     table = section.find("table", class_="wikitable")
     if not table:
         dynamic.is_comparable = False
@@ -425,17 +425,17 @@ def _enrich_adjective(dynamic: WordDynamic, section: Tag) -> None:
 
 # ── Preposition ───────────────────────────────────────────────────────────────
 
-def _enrich_preposition(dynamic: WordDynamic, section: Tag) -> None:
+def _enrich_preposition(dynamic: DeWordDynamic, section: Tag) -> None:
     text = section.get_text()
     cases = [c for c in ("Dativ", "Akkusativ", "Genitiv") if c in text]
     if cases:
         dynamic.governed_case = cases
-        dynamic.is_wechselpraposition = len(cases) >= 2
+        dynamic.is_wechselpräposition = len(cases) >= 2
 
 
 # ── Pronoun ───────────────────────────────────────────────────────────────────
 
-def _enrich_pronomen(dynamic: WordDynamic, section: Tag) -> None:
+def _enrich_pronomen(dynamic: DeWordDynamic, section: Tag) -> None:
     h3 = section.find("div", class_="mw-heading3")
     if h3:
         heading = re.sub(r"\[.*?\]", "", h3.get_text(separator=" ", strip=True))

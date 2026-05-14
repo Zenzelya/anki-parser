@@ -3,10 +3,11 @@ Validates parsed Wiktionary data before sending to NestJS.
 Returns a list of human-readable error strings.
 Empty list = valid.
 """
-from modules.wiktionary.schemas import WordStatic, WordDynamic
+from modules.wiktionary.schemas.base import WordStatic, WordDynamicBase
+from modules.wiktionary.schemas.de import DeWordDynamic
 
 
-def validate(static: WordStatic, dynamic: WordDynamic) -> list[str]:
+def validate(static: WordStatic, dynamic: WordDynamicBase) -> list[str]:
     errors: list[str] = []
 
     errors.extend(_validate_static(static))
@@ -26,11 +27,14 @@ def _validate_static(static: WordStatic) -> list[str]:
     return errors
 
 
-def _validate_dynamic(pos: str, dynamic: WordDynamic) -> list[str]:
+def _validate_dynamic(pos: str, dynamic: WordDynamicBase) -> list[str]:
     errors = []
 
     if not dynamic.translations:
         errors.append("translations are empty")
+
+    if not isinstance(dynamic, DeWordDynamic):
+        return errors
 
     if pos == "Verb":
         errors.extend(_validate_verb(dynamic))
@@ -44,14 +48,13 @@ def _validate_dynamic(pos: str, dynamic: WordDynamic) -> list[str]:
     return errors
 
 
-def _validate_verb(dynamic: WordDynamic) -> list[str]:
+def _validate_verb(dynamic: DeWordDynamic) -> list[str]:
     errors = []
     if not dynamic.auxiliary_verb:
         errors.append("verb: auxiliary_verb is missing")
     if not dynamic.flexion:
         errors.append("verb: flexion is empty")
     else:
-        # Must have at least Präsens (ich) and Partizip II
         tenses = {e.tense for e in dynamic.flexion}
         if "Präsens" not in tenses:
             errors.append("verb: Präsens forms are missing")
@@ -60,7 +63,7 @@ def _validate_verb(dynamic: WordDynamic) -> list[str]:
     return errors
 
 
-def _validate_noun(dynamic: WordDynamic) -> list[str]:
+def _validate_noun(dynamic: DeWordDynamic) -> list[str]:
     errors = []
     if not dynamic.gender:
         errors.append("noun: gender is missing")
@@ -69,14 +72,14 @@ def _validate_noun(dynamic: WordDynamic) -> list[str]:
     return errors
 
 
-def _validate_adjective(dynamic: WordDynamic) -> list[str]:
+def _validate_adjective(dynamic: DeWordDynamic) -> list[str]:
     errors = []
     if dynamic.is_comparable and not dynamic.comparative_forms:
         errors.append("adjective: is_comparable=true but comparative_forms is empty")
     return errors
 
 
-def _validate_preposition(dynamic: WordDynamic) -> list[str]:
+def _validate_preposition(dynamic: DeWordDynamic) -> list[str]:
     errors = []
     if not dynamic.governed_case:
         errors.append("preposition: governed_case is missing")

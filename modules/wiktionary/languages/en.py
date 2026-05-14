@@ -21,7 +21,8 @@ from modules.wiktionary.languages.base import (
     extract_translations,
     extract_examples,
 )
-from modules.wiktionary.schemas import WordStatic, WordDynamic
+from modules.wiktionary.schemas.base import WordStatic
+from modules.wiktionary.schemas.de import DeWordDynamic
 
 _LANG_NAMES: dict[str, str] = {
     "de": "German",
@@ -59,7 +60,7 @@ def parse(
     translation_langs: list[str],
     homonym_index: int,
     url: str,
-) -> tuple[WordStatic, WordDynamic]:
+) -> tuple[WordStatic, DeWordDynamic]:
     soup = BeautifulSoup(html, "lxml")
     content = soup.select_one("div.mw-parser-output")
     if not content:
@@ -78,7 +79,7 @@ def parse(
     examples = extract_examples(pos_section, keyword="Example", lang_field="en")
 
     static = WordStatic(lemma=lemma, language=language, part_of_speech=pos)
-    dynamic = WordDynamic(ipa=ipa, examples=examples, translations=translations, url=url)
+    dynamic = DeWordDynamic(ipa=ipa, examples=examples, translations=translations, url=url)
 
     return static, dynamic
 
