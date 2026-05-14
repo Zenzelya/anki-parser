@@ -10,7 +10,7 @@ from producer import send_result
 
 logger = logging.getLogger(__name__)
 
-JOB_QUEUE = "parse:jobs"
+JOB_QUEUE = "parse-jobs"
 
 
 async def process(job: Job, token: str) -> dict:

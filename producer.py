@@ -1,7 +1,7 @@
 from bullmq import Queue
 from config import settings
 
-RESULT_QUEUE = "parse:results"
+RESULT_QUEUE = "parse-results"
 
 _queue: Queue | None = None
 
