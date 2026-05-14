@@ -22,6 +22,7 @@ from modules.wiktionary.languages.base import (
     find_language_section,
     find_pos_section,
     extract_ipa,
+    extract_audio_url,
     extract_translations,
     extract_examples,
 )
@@ -116,11 +117,12 @@ def parse(
 
     pos = _extract_part_of_speech(pos_section)
     ipa = extract_ipa(pos_section)
+    audio_url = extract_audio_url(pos_section)
     translations = extract_translations(pos_section, translation_langs)
     examples = extract_examples(pos_section, keyword="Beispiele", lang_field="de")
 
     static = WordStatic(lemma=lemma, language=language, part_of_speech=pos)
-    dynamic = WordDynamic(ipa=ipa, examples=examples, translations=translations, url=url)
+    dynamic = WordDynamic(ipa=ipa, audio_url=audio_url, examples=examples, translations=translations, url=url)
 
     _enrich_dynamic(dynamic, pos_section, pos, lemma)
 

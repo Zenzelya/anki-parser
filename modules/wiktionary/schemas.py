@@ -109,6 +109,7 @@ class WordStatic(BaseModel):
 
 class WordDynamic(BaseModel):
     ipa: str | None = None
+    audio_url: str | None = None
     examples: list[Example] = Field(default_factory=list)
     translations: dict[str, list[Translation]] = Field(default_factory=dict)
     url: str | None = None
