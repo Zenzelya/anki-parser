@@ -30,6 +30,10 @@ from modules.wiktionary.schemas import (
     Example,
     ComparativeForms,
     ComparativeForm,
+    ImperativeForms,
+    ImperativeEntry,
+    KonjunktivIIForms,
+    KonjunktivIIEntry,
 )
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -168,8 +172,9 @@ def _extract_part_of_speech(section: Tag) -> str:
     h3 = section.find("div", class_="mw-heading3")
     if h3:
         text = re.sub(r"\[.*?\]", "", h3.get_text()).strip()
+        text_lower = text.lower()
         for label, value in _POS_MAP:
-            if label in text:
+            if label.lower() in text_lower:
                 return value
     return "no data"
 
@@ -257,14 +262,34 @@ def _enrich_dynamic(
         _enrich_adjective(dynamic, section)
     elif pos == "Präposition":
         _enrich_preposition(dynamic, section)
+    elif pos == "Pronomen":
+        _enrich_pronomen(dynamic, section)
 
 
 def _enrich_verb(dynamic: WordDynamic, section: Tag, lemma: str) -> None:
+    # ── verb_type / regularity from heading ───────────────────────────────────
+    h3 = section.find("div", class_="mw-heading3")
+    if h3:
+        heading = h3.get_text(separator=" ", strip=True)
+        if "Modalverb" in heading:
+            dynamic.verb_type = "Modalverb"
+        elif "stark" in heading:
+            dynamic.verb_type = "stark"
+        elif "schwach" in heading:
+            dynamic.verb_type = "schwach"
+        if "unregelmäßig" in heading:
+            dynamic.regularity = "unregelmäßig"
+        elif re.search(r"(?<!un)regelmäßig", heading):
+            dynamic.regularity = "regelmäßig"
+
     table = section.find("table", class_="wikitable")
     if not table:
         return
 
     flexion: list[FlexionVerbEntry] = []
+    imperative_sg: str | None = None   # du-form
+    imperative_pl: str | None = None   # ihr-form
+    konjunktiv2_ich: str | None = None
     current_tense = "Präsens"
     expect_partizip_row = False
 
@@ -276,17 +301,15 @@ def _enrich_verb(dynamic: WordDynamic, section: Tag, lemma: str) -> None:
 
         joined = " ".join(texts)
 
-        # "Perfekt / Partizip II / Hilfsverb" header row → next row has the values
         if "Perfekt" in joined and ("PartizipII" in joined.replace(" ", "") or "Hilfsverb" in joined):
             expect_partizip_row = True
             continue
 
-        # Row after Perfekt header: [partizip_form, hilfsverb]
         if expect_partizip_row:
             expect_partizip_row = False
             if len(texts) >= 2:
                 partizip, hilfsverb = texts[0], texts[1]
-                if partizip:
+                if partizip and partizip not in ("–", "-", "—"):
                     flexion.append(FlexionVerbEntry(
                         pronoun=None,
                         full_form=partizip,
@@ -294,33 +317,72 @@ def _enrich_verb(dynamic: WordDynamic, section: Tag, lemma: str) -> None:
                         html=f"<span>{partizip}</span>",
                     ))
                 if hilfsverb:
-                    dynamic.auxiliary_verb = hilfsverb
+                    dynamic.auxiliary_verb = re.sub(r"\s*,\s*", ", ", hilfsverb).strip()
             continue
 
-        # Skip pure header rows (all th, like "Person / Wortform")
         if all(c.name == "th" for c in cells):
             continue
 
-        # Skip "Alle weiteren Formen" footer row
         if "weiteren Formen" in joined:
             continue
 
-        # Detect tense label in first cell
         tense_hit = _detect_tense(texts[0])
         if tense_hit:
             current_tense = tense_hit
             remaining = texts[1:]
             if len(remaining) == 2:
-                _append_verb_entry(flexion, remaining[0], remaining[1], current_tense)
+                pronoun, form = remaining[0], remaining[1]
+                if current_tense == "Imperativ":
+                    imperative_sg = _clean_imperative(form)
+                elif current_tense == "Konjunktiv II":
+                    konjunktiv2_ich = form if form not in ("–", "-", "—") else None
+                else:
+                    _append_verb_entry(flexion, pronoun, form, current_tense)
         elif len(texts) == 2:
-            _append_verb_entry(flexion, texts[0], texts[1], current_tense)
+            pronoun, form = texts[0], texts[1]
+            if current_tense == "Imperativ":
+                if "Plural" in pronoun:
+                    imperative_pl = _clean_imperative(form)
+            elif current_tense != "Konjunktiv II":
+                _append_verb_entry(flexion, pronoun, form, current_tense)
 
     if flexion:
         dynamic.flexion = flexion
 
-    dynamic.is_separable = " " in lemma.strip()
-    if dynamic.is_separable:
-        dynamic.prefix = lemma.strip().split()[0]
+    # ── is_separable: detect from first Präsens form, not lemma ──────────────
+    first_form = next((e.full_form for e in flexion if e.tense == "Präsens"), None)
+    if first_form and " " in first_form:
+        dynamic.is_separable = True
+        dynamic.prefix = first_form.split()[-1]
+    else:
+        dynamic.is_separable = " " in lemma.strip()
+        if dynamic.is_separable:
+            dynamic.prefix = lemma.strip().split()[0]
+
+    # ── imperative_forms ──────────────────────────────────────────────────────
+    pfx = dynamic.prefix or ""
+    if dynamic.is_separable and pfx:
+        base = lemma[len(pfx):]              # "abfahren" → "fahren"
+        wir_form = f"{base} wir {pfx}"
+        sie_form = f"{base} Sie {pfx}"
+    else:
+        wir_form = f"{lemma} wir"
+        sie_form = f"{lemma} Sie"
+
+    # Build only when we have at least one explicit form (skip for Modalverben)
+    if imperative_sg is not None or imperative_pl is not None:
+        dynamic.imperative_forms = ImperativeForms(
+            du=ImperativeEntry(form=imperative_sg, html=f"<span>{imperative_sg}</span>") if imperative_sg else None,
+            ihr=ImperativeEntry(form=imperative_pl, html=f"<span>{imperative_pl}</span>") if imperative_pl else None,
+            wir=ImperativeEntry(form=wir_form, html=f"<span>{wir_form}</span>"),
+            Sie=ImperativeEntry(form=sie_form, html=f"<span>{sie_form}</span>"),
+        )
+
+    # ── konjunktiv_ii_forms ───────────────────────────────────────────────────
+    if konjunktiv2_ich:
+        dynamic.konjunktiv_ii_forms = _build_konjunktiv_ii(
+            konjunktiv2_ich, pfx if dynamic.is_separable else None
+        )
 
 
 def _detect_tense(cell_text: str) -> str | None:
@@ -339,16 +401,45 @@ def _append_verb_entry(
 ) -> None:
     if not form or form in ("–", "-", "—"):
         return
-    # Imperativ cells may contain two forms: "fahr!fahre!" → take first
-    if tense == "Imperativ" and "!" in form:
-        forms = re.findall(r"[^!]+!", form)
-        form = forms[0] if forms else form
+    pronoun = re.sub(r",\s*", "/", pronoun)  # "er, sie, es" → "er/sie/es"
     flexion.append(FlexionVerbEntry(
         pronoun=pronoun,
         full_form=form,
         tense=tense,
         html=f"<span>{form}</span>",
     ))
+
+
+def _clean_imperative(form: str) -> str | None:
+    """'fahr ! fahre !' → 'fahr',  'fahre ab !' → 'fahre ab',  '—' → None."""
+    if not form or form in ("–", "-", "—"):
+        return None
+    parts = [p.strip() for p in form.split("!") if p.strip()]
+    return parts[0].strip() if parts else None
+
+
+def _build_konjunktiv_ii(ich_form: str, sep_prefix: str | None) -> KonjunktivIIForms:
+    """Derive all 6 Konjunktiv II persons from the ich-form (always ends in -e)."""
+    suffix = ""
+    base = ich_form
+    if sep_prefix and ich_form.endswith(" " + sep_prefix):
+        suffix = " " + sep_prefix
+        base = ich_form[: -len(suffix)]
+
+    stem = base[:-1] if base.endswith("e") else base
+
+    def mk(ending: str) -> KonjunktivIIEntry:
+        f = stem + ending + suffix
+        return KonjunktivIIEntry(form=f, html=f"<span>{f}</span>")
+
+    return KonjunktivIIForms(
+        ich=mk("e"),
+        du=mk("est"),
+        er_sie_es=mk("e"),
+        wir=mk("en"),
+        ihr=mk("et"),
+        sie_Sie=mk("en"),
+    )
 
 
 def _enrich_noun(dynamic: WordDynamic, section: Tag) -> None:
@@ -457,3 +548,42 @@ def _enrich_preposition(dynamic: WordDynamic, section: Tag) -> None:
     if cases:
         dynamic.governed_case = cases
         dynamic.is_wechselpraposition = len(cases) >= 2
+
+
+def _enrich_pronomen(dynamic: WordDynamic, section: Tag) -> None:
+    h3 = section.find("div", class_="mw-heading3")
+    if h3:
+        heading = re.sub(r"\[.*?\]", "", h3.get_text(separator=" ", strip=True))
+        dynamic.pronoun_type = re.sub(r"\s+", " ", heading).strip()
+
+    table = section.find("table", class_="wikitable")
+    if not table:
+        return
+
+    rows = table.find_all("tr")
+    if not rows:
+        return
+
+    # Detect which column holds Singular forms
+    header = [c.get_text(strip=True) for c in rows[0].find_all(["td", "th"])]
+    singular_col = header.index("Singular") if "Singular" in header else 1
+
+    pronoun_flexion: dict[str, FlexionCaseForm] = {}
+    for row in rows[1:]:
+        cells = row.find_all(["td", "th"])
+        texts = [c.get_text(separator=" ", strip=True) for c in cells]
+        if len(texts) <= singular_col:
+            continue
+
+        case_key = next((c for c in _NOUN_CASES if texts[0].startswith(c)), None)
+        if not case_key:
+            continue
+
+        form = texts[singular_col]
+        if form and form not in ("–", "-", "—"):
+            pronoun_flexion[case_key] = FlexionCaseForm(
+                article=None, form=form, html=f"<span>{form}</span>"
+            )
+
+    if pronoun_flexion:
+        dynamic.pronoun_flexion = pronoun_flexion
