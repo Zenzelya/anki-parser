@@ -7,10 +7,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
 from config import settings
-from worker import create_worker
-from producer import close as close_producer
+from modules.wiktionary.worker import create_worker
+from modules.morphology.worker import create_worker as create_morphology_worker, close_result_queue
+from modules.wiktionary.producer import close as close_producer
 from modules.wiktionary import scraper, parser, validator
 from modules.wiktionary.schemas import ParseJobPayload
+from modules.morphology import registry as morphology_registry
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,18 +23,27 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: launch BullMQ worker in background
-    worker = create_worker()
-    worker_task = asyncio.ensure_future(worker.run())
-    logger.info("BullMQ worker started (queue=parse:jobs, concurrency=%d)", settings.worker_concurrency)
+    # Init morphology analyzers (loads dwdsmor automata)
+    morphology_registry.init()
+
+    # Startup: launch BullMQ workers in background
+    parse_worker = create_worker()
+    morphology_worker = create_morphology_worker()
+
+    parse_task = asyncio.ensure_future(parse_worker.run())
+    morphology_task = asyncio.ensure_future(morphology_worker.run())
+
+    logger.info("Workers started: parse-jobs, lemma-analysis-jobs (concurrency=%d)", settings.worker_concurrency)
 
     yield
 
-    # Shutdown: close worker and queue
-    logger.info("Shutting down BullMQ worker...")
-    await worker.close()
-    worker_task.cancel()
+    logger.info("Shutting down workers...")
+    await parse_worker.close()
+    await morphology_worker.close()
+    parse_task.cancel()
+    morphology_task.cancel()
     await close_producer()
+    await close_result_queue()
 
 
 app = FastAPI(

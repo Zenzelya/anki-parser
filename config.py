@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     # Default translation languages
     default_translation_langs: list[str] = ["ru", "en", "de"]
 
+    # Path to pre-built spaCy context lookup index per language
+    de_lookup_index: str = ""
+
     @property
     def redis_opts(self) -> dict:
         return {"host": self.redis_host, "port": self.redis_port}

@@ -2,11 +2,11 @@ import asyncio
 import logging
 from bullmq import Worker, Job
 from config import settings
-from modules.wiktionary import scraper, parser, validator
-from modules.wiktionary.scraper import ScraperError
-from modules.wiktionary.parser import ParseError
-from modules.wiktionary.schemas import ParseJobPayload, ParseResult
-from producer import send_result
+from . import scraper, parser, validator
+from .scraper import ScraperError
+from .parser import ParseError
+from .schemas import ParseJobPayload, ParseResult
+from .producer import send_result
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +95,7 @@ async def process(job: Job, token: str) -> dict:
 
 
 def _make_empty_static(payload: ParseJobPayload):
-    from modules.wiktionary.schemas import WordStatic
+    from .schemas import WordStatic
     return WordStatic(
         lemma=payload.lemma,
         language=payload.language,
