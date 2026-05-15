@@ -6,3 +6,12 @@ venv/
 .venv/
 *.egg-info/
 .env
+
+# Data, indexes, corpus files
+data/
+*.json.gz
+*_index.json
+*_sorted.txt
+*.1M-words.txt
+*.1M-sentences.txt
+*.fst
