@@ -1,3 +1,4 @@
+import asyncio
 import httpx
 from bs4 import BeautifulSoup
 from config import settings
@@ -48,6 +49,7 @@ async def fetch_page(lemma: str, language: str) -> tuple[str, str]:
                 )
 
             response.raise_for_status()
+            await asyncio.sleep(settings.wiktionary_request_delay)
             return dehydrate(response.text), str(response.url)
 
     except ScraperError:

@@ -27,7 +27,7 @@ ACCEPTED_UPOS = {
 
 LANG_MODELS = {
     "de": "de_zdl_lg",
-    # "ru": "ru_core_news_lg",
+    "ru": "ru_core_news_lg",
     # "en": "en_core_web_lg",
 }
 
@@ -183,7 +183,7 @@ def _process_batch(nlp, texts, pos_counts, features_store):
             if key not in features_store:
                 morph = token.morph.to_dict()
                 features_store[key] = {
-                    "lang": "de", "source": "spacy", "tag": token.tag_,
+                    "lang": lang, "source": "spacy", "tag": token.tag_,
                     **({"morph": morph} if morph else {}),
                 }
 

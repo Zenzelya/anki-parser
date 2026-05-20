@@ -16,6 +16,8 @@ class FlexionCaseForm(BaseModel):
 class FlexionCase(BaseModel):
     singular: FlexionCaseForm | None = None
     plural: FlexionCaseForm | None = None
+    singular_not_applicable: bool = False  # Pluraletantum (нет ед. числа)
+    plural_not_applicable: bool = False     # Singularetantum (нет мн. числа)
 
 
 class FlexionNoun(BaseModel):

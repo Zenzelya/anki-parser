@@ -7,8 +7,9 @@ class Settings(BaseSettings):
     redis_host: str = "redis"
     redis_port: int = 6379
 
-    worker_concurrency: int = 5
+    worker_concurrency: int = 2
     http_timeout: float = 30.0
+    wiktionary_request_delay: float = 1.0  # секунд между запросами к Wiktionary
     http_port: int = 8000
 
     # Default translation languages
