@@ -1,10 +1,14 @@
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 from config import settings
 from modules.wiktionary.worker import create_worker
@@ -13,6 +17,7 @@ from modules.wiktionary.producer import close as close_producer
 from modules.wiktionary import scraper, parser, validator
 from modules.wiktionary.schemas import ParseJobPayload
 from modules.morphology import registry as morphology_registry
+from pipelines.de_wiktionary import run_lemmas
 
 logging.basicConfig(
     level=logging.INFO,
@@ -97,6 +102,41 @@ async def parse_debug(
         "validation_errors": errors,
         "url": url,
     })
+
+
+_ALLOWED_DATA_DIRS = ["/data", "/app/data"]
+
+
+class PipelineRunRequest(BaseModel):
+    step: Literal["pdf-seed", "freq", "lemmas", "forms", "links"]
+    file_path: str = Field(..., min_length=1)
+    lang_code: Literal["de", "ru", "en"] = "de"
+    whitelist: list[str] | None = None
+    word_id_map: dict[str, int] | None = None
+    dict_name: str | None = None
+
+
+def _validate_file_path(path: str) -> None:
+    resolved = str(Path(path).resolve())
+    if not any(resolved.startswith(d) for d in _ALLOWED_DATA_DIRS):
+        raise HTTPException(status_code=400, detail="file_path outside allowed directories")
+
+
+_IMPLEMENTED_STEPS = {"lemmas"}
+
+
+@app.post("/pipeline/run")
+async def pipeline_run(req: PipelineRunRequest) -> StreamingResponse:
+    _validate_file_path(req.file_path)
+    if req.step not in _IMPLEMENTED_STEPS:
+        raise HTTPException(status_code=400, detail=f"Step not implemented: {req.step}")
+
+    async def generate():
+        wl = set(req.whitelist) if req.whitelist else None
+        for batch, done in run_lemmas(req.file_path, req.lang_code, wl):
+            yield json.dumps({"batch": batch, "progress": {"done": done, "total": None}}) + "\n"
+
+    return StreamingResponse(generate(), media_type="application/x-ndjson")
 
 
 if __name__ == "__main__":
